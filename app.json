@@ -5,10 +5,6 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "newArchEnabled": true,
-    "splash": {
-      "backgroundColor": "#0A0A0A"
-    },
     "android": {
       "package": "com.voiceagent.v1",
       "permissions": [
@@ -33,9 +29,15 @@
         }
       ],
       [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0A0A0A"
+        }
+      ],
+      [
         "llama.rn",
         {
-          "enableOpenCL": false
+          "enableOpenCLAndHexagon": false
         }
       ]
     ],
