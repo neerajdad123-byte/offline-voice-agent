@@ -29,12 +29,6 @@
         }
       ],
       [
-        "expo-splash-screen",
-        {
-          "backgroundColor": "#0A0A0A"
-        }
-      ],
-      [
         "llama.rn",
         {
           "enableOpenCLAndHexagon": false
