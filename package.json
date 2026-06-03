@@ -1,0 +1,30 @@
+{
+  "name": "voice-agent-v1",
+  "version": "1.0.0",
+  "main": "expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "prebuild": "expo prebuild",
+    "build:debug": "expo run:android --variant debug"
+  },
+  "dependencies": {
+    "expo": "~56.0.0",
+    "expo-av": "^16.0.8",
+    "expo-build-properties": "~56.0.16",
+    "expo-file-system": "~56.0.7",
+    "expo-modules-core": "~56.0.14",
+    "expo-status-bar": "~56.0.4",
+    "llama.rn": "^0.12.4",
+    "react": "19.2.3",
+    "react-native": "0.85.3",
+    "whisper.rn": "^0.6.0"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.0",
+    "@types/react": "~19.2.0",
+    "typescript": "^5.3.0"
+  },
+  "private": true
+}

@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "Voice Agent V1",
+    "slug": "voice-agent-v1",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "splash": {
+      "backgroundColor": "#0A0A0A"
+    },
+    "android": {
+      "package": "com.voiceagent.v1",
+      "permissions": [
+        "RECORD_AUDIO",
+        "INTERNET"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35,
+            "minSdkVersion": 24,
+            "ndkVersion": "27.0.12077973",
+            "kotlinVersion": "2.0.0"
+          },
+          "ios": {
+            "deploymentTarget": "16.4"
+          }
+        }
+      ],
+      ["llama.rn", {"enableOpenCL": false}]
+    ]
+  }
+}
