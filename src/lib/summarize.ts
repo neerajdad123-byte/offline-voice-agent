@@ -135,13 +135,12 @@ export async function summarizeTranscript(
     // llama.rn 0.12.4 completion with OpenAI-compatible messages
     // Returns { text, timings, ... } when stream: false
     const result = await _llamaContext.completion(
-      {
-        messages: messages as any,
-        n_predict: maxTokens,
-        temperature,
-        stop: STOP_WORDS,
-        stream: false,
-      },
+   {
+     messages: messages as any,
+     n_predict: maxTokens,
+     temperature,
+     stop: STOP_WORDS,
+   },
       // No streaming callback — we await the full result
       undefined,
     );

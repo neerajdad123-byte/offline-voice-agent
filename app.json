@@ -32,7 +32,18 @@
           }
         }
       ],
-      ["llama.rn", {"enableOpenCL": false}]
-    ]
+      [
+        "llama.rn",
+        {
+          "enableOpenCL": false
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "0fcd9b68-5534-4146-a80a-4b4e5a5b993b"
+      }
+    },
+    "owner": "neeraj_ai"
   }
 }

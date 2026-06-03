@@ -109,8 +109,10 @@ export function useVoicePipeline(): UseVoicePipelineReturn {
   const [error, setError] = useState<PipelineError | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
   const [logs, setLogs] = useState<LogEntry[]>([]);
-
+  // Guard against concurrent runs
   const isProcessingRef = useRef(false);
+  // Track which step we're on for error reporting
+  const currentStepRef = useRef<'transcribing' | 'summarizing'>('transcribing');
 
   // ── Log helpers ────────────────────────────────────────────
 
@@ -238,6 +240,7 @@ export function useVoicePipeline(): UseVoicePipelineReturn {
       await loadWhisperModel(whisperPath);
       const transcribeStart = Date.now();
       addLog('info', 'Running transcription...');
+      currentStepRef.current = 'transcribing';
       const transcribeResult = await transcribeAudio(filePath);
       await releaseWhisper();
 
@@ -261,6 +264,7 @@ export function useVoicePipeline(): UseVoicePipelineReturn {
       await loadLlamaModel(llmPath);
       const summarizeStart = Date.now();
       addLog('info', 'Running summarization...');
+      currentStepRef.current = 'summarizing';
       const summaryResult = await summarizeTranscript(transcribeResult.text);
       await releaseLlama();
 
@@ -304,7 +308,7 @@ export function useVoicePipeline(): UseVoicePipelineReturn {
       addLog('error', `Pipeline error: ${err.message}`);
       setState(PipelineState.Error);
       setError({
-        step: state === PipelineState.Transcribing ? 'transcribing' : 'summarizing',
+        step: currentStepRef.current,
         message: err.message,
       });
     } finally {
