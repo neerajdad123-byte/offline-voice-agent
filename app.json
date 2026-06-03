@@ -17,6 +17,7 @@
       ]
     },
     "plugins": [
+      "./src/modules/WavRecorder/expo-module.config.json",
       [
         "expo-build-properties",
         {
