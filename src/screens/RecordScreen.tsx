@@ -1,15 +1,4 @@
-/* ============================================================
- * RecordScreen — Main UI for Voice Agent V1
- *
- * Shows:
- *   - Red record/stop button
- *   - Video background during model download
- *   - Download progress with speed + ETA
- *   - Real-time in-app log viewer
- *   - Summary result with phones, emails, dates
- * ============================================================ */
-
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useMemo, useCallback, memo } from 'react';
 import {
   View,
   Text,
@@ -20,23 +9,23 @@ import {
   Animated,
   Easing,
   ActivityIndicator,
-  FlatList,
 } from 'react-native';
-import { Video, ResizeMode } from 'expo-av';
+import * as TTS from '../lib/tts';
+import { Haptics } from 'expo-haptics';
+import { isRecordingActive } from '../lib/recorder';
 
 import type {
   PipelineResult,
   PipelineError,
   ModelProgress,
+  ModelInfo,
   LogEntry,
+  ModelRunnerInfo,
 } from '../types';
 import {
   PipelineState,
   ModelDownloadState,
-  MODEL_RUNNERS,
 } from '../types';
-
-// ── Props ──────────────────────────────────────────────────
 
 interface RecordScreenProps {
   pipelineState: PipelineState;
@@ -46,16 +35,20 @@ interface RecordScreenProps {
   error: PipelineError | null;
   statusMessage: string;
   logs: LogEntry[];
-  modelRunners: typeof MODEL_RUNNERS;
+  modelRunners: ModelRunnerInfo;
+  selectedAsrModel: ModelInfo;
+  selectedLlmModel: ModelInfo;
+  asrModelChoices: { label: string; modelInfo: ModelInfo }[];
+  llmModelChoices: { label: string; modelInfo: ModelInfo }[];
   onRecordPress: () => void;
   onStopPress: () => void;
   onReset: () => void;
   onClearError: () => void;
   onRetryDownload: () => void;
   onClearLogs: () => void;
+  onSetAsrModel: (model: ModelInfo) => void;
+  onSetLlmModel: (model: ModelInfo) => void;
 }
-
-// ── Helpers ─────────────────────────────────────────────────
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';
@@ -79,12 +72,6 @@ function formatETA(seconds: number): string {
   return `${m}m ${s}s`;
 }
 
-function timestamp(): string {
-  return new Date().toTimeString().slice(0, 8);
-}
-
-// ── Color Theme ─────────────────────────────────────────────
-
 const COLORS = {
   bg: '#0A0A0F',
   surface: '#16161E',
@@ -98,9 +85,8 @@ const COLORS = {
   text: '#F1F1F6',
   textDim: '#9CA3AF',
   border: '#2A2A3A',
+  amber: '#D97706',
 };
-
-// ── Log Colors ──────────────────────────────────────────────
 
 const LOG_COLORS: Record<LogEntry['level'], string> = {
   info: COLORS.blue,
@@ -109,7 +95,78 @@ const LOG_COLORS: Record<LogEntry['level'], string> = {
   success: COLORS.green,
 };
 
-// ── Component ───────────────────────────────────────────────
+function Section({ title, items, icon, checkbox }: {
+  title: string;
+  items: string[];
+  icon?: string;
+  checkbox?: boolean;
+}) {
+  if (!items || items.length === 0) return null;
+  return (
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>
+        {icon ? `${icon} ` : ''}{title}
+      </Text>
+      {items.map((item, i) => (
+        <Text key={i} style={styles.bullet}>
+          {checkbox ? '☐ ' : '• '}{item}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+interface ProgressCardProps {
+  modelKey: 'whisper' | 'llm';
+  percent: number;
+  bytesWritten: number;
+  totalBytes: number;
+  speedBps: number;
+  etaSeconds: number;
+}
+
+const ProgressCard = memo(function ProgressCard({
+  modelKey,
+  percent,
+  bytesWritten,
+  totalBytes,
+  speedBps,
+  etaSeconds,
+}: ProgressCardProps) {
+  const label = modelKey === 'whisper' ? '🎙 ASR' : '🧠 LLM';
+  const widthStyle = useMemo(() => ({ width: `${percent}%` as const }), [percent]);
+  return (
+    <View style={styles.progressCard}>
+      <View style={styles.progressHeader}>
+        <Text style={styles.progressName}>{label}</Text>
+        <Text style={styles.progressPercent}>{percent}%</Text>
+      </View>
+      <View style={styles.progressBarBg}>
+        <View style={[styles.progressBarFill, widthStyle]} />
+      </View>
+      <View style={styles.progressFooter}>
+        <Text style={styles.progressDetail}>
+          📥 {formatSpeed(speedBps)}
+        </Text>
+        <Text style={styles.progressDetail}>
+          {formatBytes(bytesWritten)} / {formatBytes(totalBytes)}
+        </Text>
+        <Text style={styles.progressDetail}>
+          ⏱ {formatETA(etaSeconds)}
+        </Text>
+      </View>
+    </View>
+  );
+}, (prev, next) => {
+  return (
+    prev.modelKey === next.modelKey &&
+    prev.percent === next.percent &&
+    prev.bytesWritten === next.bytesWritten &&
+    prev.totalBytes === next.totalBytes &&
+    prev.speedBps === next.speedBps &&
+    prev.etaSeconds === next.etaSeconds
+  );
+});
 
 export default function RecordScreen({
   pipelineState,
@@ -120,25 +177,27 @@ export default function RecordScreen({
   statusMessage,
   logs,
   modelRunners,
+  selectedAsrModel,
+  selectedLlmModel,
+  asrModelChoices,
+  llmModelChoices,
   onRecordPress,
   onStopPress,
   onReset,
   onClearError,
   onRetryDownload,
   onClearLogs,
+  onSetAsrModel,
+  onSetLlmModel,
 }: RecordScreenProps) {
   const [showLogs, setShowLogs] = useState(true);
-  const logListRef = useRef<FlatList>(null);
+  const [showTranscript, setShowTranscript] = useState(false);
+  const [showAsrPicker, setShowAsrPicker] = useState(false);
+  const [showLlmPicker, setShowLlmPicker] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const pulseAnim = useRef(new Animated.Value(1)).current;
+  const speakPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Auto-fade logs
-  useEffect(() => {
-    if (logListRef.current && logs.length > 0) {
-      setTimeout(() => logListRef.current?.scrollToEnd({ animated: true }), 100);
-    }
-  }, [logs.length]);
-
-  // Pulse animation for recording
   useEffect(() => {
     if (pipelineState === PipelineState.Recording) {
       const loop = Animated.loop(
@@ -158,13 +217,51 @@ export default function RecordScreen({
         ]),
       );
       loop.start();
-      return () => loop.stop();
+
+      // 🎯 HAPTIC: Subtle pulse every 2 seconds during recording
+      const hapticInterval = setInterval(async () => {
+        if (isRecordingActive()) {
+          await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        }
+      }, 2000);
+
+      return () => {
+        loop.stop();
+        clearInterval(hapticInterval);
+      };
     } else {
       pulseAnim.setValue(1);
     }
   }, [pipelineState, pulseAnim]);
 
-  // ── States ──────────────────────────────────────────────────
+  useEffect(() => {
+    const poll = async () => {
+      if (isSpeaking) {
+        const stillSpeaking = await TTS.isSpeaking();
+        if (!stillSpeaking) {
+          setIsSpeaking(false);
+        } else {
+          speakPollRef.current = setTimeout(poll, 500);
+        }
+      }
+    };
+    if (isSpeaking) {
+      speakPollRef.current = setTimeout(poll, 500);
+    }
+    return () => {
+      if (speakPollRef.current) clearTimeout(speakPollRef.current);
+    };
+  }, [isSpeaking]);
+
+  const handleSpeak = () => {
+    if (isSpeaking) {
+      TTS.stopSpeaking();
+      setIsSpeaking(false);
+    } else if (result?.summary) {
+      TTS.speakSummary(result.summary);
+      setIsSpeaking(true);
+    }
+  };
 
   const isDownloading = modelDownloadState === ModelDownloadState.Downloading ||
     modelDownloadState === ModelDownloadState.Checking;
@@ -175,146 +272,148 @@ export default function RecordScreen({
   const isComplete = pipelineState === PipelineState.Complete;
   const isErrored = pipelineState === PipelineState.Error;
 
-  const totalModelCount = modelRunners.asr && modelRunners.llm ? 2 : 0;
-  const overallPercent = modelProgress.length > 0
-    ? Math.round(
-        modelProgress.reduce((s, p) => s + p.percent, 0) / totalModelCount
-      )
-    : 0;
+  const overallPercent = useMemo(() => {
+    const totalExpectedBytes = (selectedAsrModel?.expectedSize ?? 0) + (selectedLlmModel?.expectedSize ?? 0);
+    if (totalExpectedBytes <= 0) return 0;
+    const writtenBytes = modelProgress.reduce((s, p) => s + p.bytesWritten, 0);
+    return Math.min(100, Math.round((writtenBytes / totalExpectedBytes) * 100));
+  }, [modelProgress, selectedAsrModel, selectedLlmModel]);
 
-  // ── Render: Log Entry ──────────────────────────────────────
-
-  const renderLogItem = ({ item }: { item: LogEntry }) => (
-    <View style={styles.logLine}>
-      <Text style={[styles.logTime, { color: COLORS.textDim }]}>
-        {item.timestamp}
-      </Text>
-      <Text style={[styles.logMsg, { color: LOG_COLORS[item.level] }]}>
-        {item.message}
-      </Text>
-    </View>
-  );
-
-  // ── Render: Result Section ──────────────────────────────────
+  const handleSetAsrOpen = useCallback(() => setShowAsrPicker((v) => !v), []);
+  const handleSetLlmOpen = useCallback(() => setShowLlmPicker((v) => !v), []);
+  const handleToggleLogs = useCallback(() => setShowLogs((v) => !v), []);
+  const handleToggleTranscript = useCallback(() => setShowTranscript((v) => !v), []);
 
   const renderResult = () => {
     if (!result) return null;
+
+    const s = result;
 
     return (
       <ScrollView
         style={styles.resultContainer}
         contentContainerStyle={styles.resultContent}
+        showsVerticalScrollIndicator={true}
       >
+        {/* Title */}
+        <Text style={styles.resultTitle}>{s.title || 'Meeting Summary'}</Text>
+
+        {/* Speakers */}
+        {(s.speaker1 || s.speaker2) && (
+          <View style={styles.speakerBox}>
+            {s.speaker1 ? <Text style={styles.speakerText}>Speaker 1: {s.speaker1}</Text> : null}
+            {s.speaker2 ? <Text style={styles.speakerText}>Speaker 2: {s.speaker2}</Text> : null}
+          </View>
+        )}
+
+        {/* Interaction type + tone */}
+        {(s.interactionType || s.tone) && (
+          <Text style={styles.metaText}>
+            {s.interactionType || ''}{s.interactionType && s.tone ? ' · ' : ''}{s.tone || ''}
+          </Text>
+        )}
+
+        {/* Contact Info */}
+        {s.contactInfo && s.contactInfo.length > 0 && (
+          <View style={styles.contactBox}>
+            <Text style={styles.contactTitle}>📞 Info Extracted</Text>
+            {s.contactInfo.map((c, i) => (
+              <Text key={i} style={styles.contactItem}>{c}</Text>
+            ))}
+          </View>
+        )}
+
+        {/* Meeting Details */}
+        {s.meetingDetails && (
+          <View style={styles.meetingDetailsBox}>
+            {s.meetingDetails.dates_or_times?.length ? (
+              <Text style={styles.detailText}>🕐 {s.meetingDetails.dates_or_times.join(', ')}</Text>
+            ) : null}
+            {s.meetingDetails.locations?.length ? (
+              <Text style={styles.detailText}>📍 {s.meetingDetails.locations.join(', ')}</Text>
+            ) : null}
+            {s.meetingDetails.platforms?.length ? (
+              <Text style={styles.detailText}>🔗 {s.meetingDetails.platforms.join(', ')}</Text>
+            ) : null}
+          </View>
+        )}
+
+        <Section title="Key Points" items={s.keyPoints} icon="📌" />
+        <Section title="Decisions" items={s.decisions} icon="✅" />
+        <Section title="Action Items" items={s.actionItems} icon="⚡" checkbox />
+        <Section title="Open Questions" items={s.openQuestions} icon="❓" />
+
+        {/* Phones / Emails / Dates */}
+        {s.phoneNumbers?.length > 0 && (
+          <Section title="Phone Numbers" items={s.phoneNumbers} icon="📞" />
+        )}
+        {s.emails?.length > 0 && (
+          <Section title="Emails" items={s.emails} icon="📧" />
+        )}
+        {s.importantDates?.length > 0 && (
+          <Section title="Important Dates" items={s.importantDates} icon="📅" />
+        )}
+
         {/* Summary */}
-        <Text style={styles.resultTitle}>{result.summary}</Text>
-
-        {/* Key Points */}
-        {result.keyPoints.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>📌 Key Points</Text>
-            {result.keyPoints.map((p, i) => (
-              <Text key={i} style={styles.bullet}>• {p}</Text>
-            ))}
+        {s.summary ? (
+          <View style={styles.summaryBox}>
+            <Text style={styles.summaryTitle}>📝 Summary</Text>
+            <Text style={styles.summaryText}>{s.summary}</Text>
           </View>
-        )}
+        ) : null}
 
-        {/* Decisions */}
-        {result.decisions.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>✅ Decisions</Text>
-            {result.decisions.map((d, i) => (
-              <Text key={i} style={styles.bullet}>→ {d}</Text>
-            ))}
-          </View>
-        )}
+        {/* TTS */}
+        <TouchableOpacity
+          style={[styles.ttsBtn, isSpeaking && styles.ttsBtnActive]}
+          onPress={handleSpeak}
+        >
+          <Text style={styles.ttsBtnText}>
+            {isSpeaking ? '🛑 Stop' : '🔊 Listen'}
+          </Text>
+        </TouchableOpacity>
 
-        {/* Action Items */}
-        {result.actionItems.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>⚡ Action Items</Text>
-            {result.actionItems.map((a, i) => (
-              <Text key={i} style={styles.bullet}>► {a}</Text>
-            ))}
-          </View>
-        )}
-
-        {/* Phone Numbers */}
-        {result.phoneNumbers.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>📞 Phone Numbers</Text>
-            {result.phoneNumbers.map((p, i) => (
-              <Text key={i} style={styles.bullet}>{p}</Text>
-            ))}
-          </View>
-        )}
-
-        {/* Emails */}
-        {result.emails.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>📧 Emails</Text>
-            {result.emails.map((e, i) => (
-              <Text key={i} style={styles.bullet}>{e}</Text>
-            ))}
-          </View>
-        )}
-
-        {/* Important Dates */}
-        {result.importantDates.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>📅 Dates</Text>
-            {result.importantDates.map((d, i) => (
-              <Text key={i} style={styles.bullet}>{d}</Text>
-            ))}
-          </View>
-        )}
-
-        {/* Full Transcript (collapsed by default) */}
+        {/* Full Transcript */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>📝 Transcript</Text>
-          <Text style={styles.transcriptText}>{result.transcript}</Text>
+          <TouchableOpacity
+            onPress={handleToggleTranscript}
+            style={styles.transcriptToggle}
+          >
+            <Text style={styles.sectionTitle}>
+              {showTranscript ? '▼' : '▶'} Full Transcript
+            </Text>
+          </TouchableOpacity>
+          {showTranscript && (
+            <Text style={styles.transcriptText}>{s.transcript}</Text>
+          )}
         </View>
 
         {/* Timing */}
-        <View style={styles.timingRow}>
-          <Text style={styles.timingText}>
-            🎤 {result.audioDurationSec}s audio
-          </Text>
-          <Text style={styles.timingText}>
-            ⚡ {result.transcriptionMs}ms transcribe
-          </Text>
-          <Text style={styles.timingText}>
-            🧠 {result.summarizationMs}ms summarize
-          </Text>
-        </View>
+        {(s.transcriptionMs || s.summarizationMs) && (
+          <View style={styles.timingRow}>
+            {s.audioDurationSec > 0 && (
+              <Text style={styles.timingText}>🎤 {s.audioDurationSec}s</Text>
+            )}
+            {s.transcriptionMs && (
+              <Text style={styles.timingText}>⚡ {s.transcriptionMs}ms</Text>
+            )}
+            {s.summarizationMs && (
+              <Text style={styles.timingText}>🧠 {s.summarizationMs}ms</Text>
+            )}
+          </View>
+        )}
 
-        {/* Reset */}
         <TouchableOpacity style={styles.resetBtn} onPress={onReset}>
-          <Text style={styles.resetBtnText}>Record Again</Text>
+          <Text style={styles.resetBtnText}>Record Another</Text>
         </TouchableOpacity>
       </ScrollView>
     );
   };
 
-  // ── Render ──────────────────────────────────────────────────
-
   return (
     <SafeAreaView style={styles.container}>
-      {/* ═══════════════════════════════════════════════════════
-           DOWNLOAD MODE — show video + progress
-           ═══════════════════════════════════════════════════ */}
       {isDownloading && (
         <View style={styles.downloadContainer}>
-          {/* Video Background */}
-          <Video
-            source={require('../../assets/demo.mp4')}
-            style={StyleSheet.absoluteFill}
-            resizeMode={ResizeMode.COVER}
-            shouldPlay
-            isLooping
-            isMuted
-          />
-
-          {/* Overlay */}
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: '#000' }]} />
           <View style={styles.downloadOverlay}>
             <Text style={styles.downloadTitle}>
               {modelDownloadState === ModelDownloadState.Checking
@@ -322,51 +421,25 @@ export default function RecordScreen({
                 : '🚀 Preparing Voice Agent'}
             </Text>
             <Text style={styles.downloadSubtitle}>
-              One-time setup — ~740 MB download on first launch
+              One-time download on first launch
             </Text>
 
-            {/* Model Progress Cards */}
             {modelProgress.map((mp) => (
-              <View key={mp.modelKey} style={styles.progressCard}>
-                <View style={styles.progressHeader}>
-                  <Text style={styles.progressName}>
-                    {mp.modelKey === 'whisper'
-                      ? `🎙 ${modelRunners.asr.model}`
-                      : `🧠 ${modelRunners.llm.model}`}
-                  </Text>
-                  <Text style={styles.progressPercent}>{mp.percent}%</Text>
-                </View>
-
-                {/* Progress Bar */}
-                <View style={styles.progressBarBg}>
-                  <View
-                    style={[
-                      styles.progressBarFill,
-                      { width: `${mp.percent}%` },
-                    ]}
-                  />
-                </View>
-
-                {/* Speed + ETA + Data */}
-                <View style={styles.progressFooter}>
-                  <Text style={styles.progressDetail}>
-                    📥 {formatSpeed(mp.speedBps || 0)}
-                  </Text>
-                  <Text style={styles.progressDetail}>
-                    {formatBytes(mp.bytesWritten)} / {formatBytes(mp.totalBytes)}
-                  </Text>
-                  <Text style={styles.progressDetail}>
-                    ⏱ {formatETA(mp.etaSeconds || 0)}
-                  </Text>
-                </View>
-              </View>
+              <ProgressCard
+                key={mp.modelKey}
+                modelKey={mp.modelKey}
+                percent={mp.percent}
+                bytesWritten={mp.bytesWritten}
+                totalBytes={mp.totalBytes}
+                speedBps={mp.speedBps ?? 0}
+                etaSeconds={mp.etaSeconds ?? 0}
+              />
             ))}
 
-            {/* Overall Progress */}
             {overallPercent > 0 && (
               <View style={styles.overallRow}>
                 <Text style={styles.overallText}>
-                  Overall progress: {overallPercent}%
+                  Overall: {overallPercent}%
                 </Text>
               </View>
             )}
@@ -374,25 +447,78 @@ export default function RecordScreen({
         </View>
       )}
 
-      {/* ═══════════════════════════════════════════════════════
-           MAIN MODE — button + result + logs
-           ═══════════════════════════════════════════════════ */}
       {!isDownloading && (
         <View style={styles.mainContainer}>
-          {/* Top Bar — model runner info */}
-          <View style={styles.topBar}>
-            <Text style={styles.runnerInfo}>
-              {modelRunners.asr.name} → {modelRunners.llm.name}
-            </Text>
+          {/* Model Selection Bar */}
+          <View style={styles.modelBar}>
+            <TouchableOpacity
+              style={styles.modelPicker}
+              onPress={handleSetAsrOpen}
+            >
+              <Text style={styles.modelPickerLabel}>ASR</Text>
+              <Text style={styles.modelPickerValue}>{selectedAsrModel.diskSizeMB}MB</Text>
+            </TouchableOpacity>
+            <Text style={styles.modelArrow}>→</Text>
+            <TouchableOpacity
+              style={styles.modelPicker}
+              onPress={handleSetLlmOpen}
+            >
+              <Text style={styles.modelPickerLabel}>LLM</Text>
+              <Text style={styles.modelPickerValue}>{selectedLlmModel.diskSizeMB}MB</Text>
+            </TouchableOpacity>
           </View>
 
-          {/* Status message */}
+          {/* ASR Picker Dropdown */}
+          {showAsrPicker && (
+            <View style={styles.pickerDropdown}>
+              {asrModelChoices.map((choice, i) => (
+                <TouchableOpacity
+                  key={i}
+                  style={[
+                    styles.pickerItem,
+                    choice.modelInfo.filename === selectedAsrModel.filename && styles.pickerItemActive,
+                  ]}
+                  onPress={() => {
+                    onSetAsrModel(choice.modelInfo);
+                    setShowAsrPicker(false);
+                  }}
+                >
+                  <Text style={styles.pickerItemText}>{choice.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+
+          {/* LLM Picker Dropdown */}
+          {showLlmPicker && (
+            <View style={styles.pickerDropdown}>
+              {llmModelChoices.map((choice, i) => (
+                <TouchableOpacity
+                  key={i}
+                  style={[
+                    styles.pickerItem,
+                    choice.modelInfo.filename === selectedLlmModel.filename && styles.pickerItemActive,
+                  ]}
+                  onPress={() => {
+                    onSetLlmModel(choice.modelInfo);
+                    setShowLlmPicker(false);
+                  }}
+                >
+                  <Text style={styles.pickerItemText}>{choice.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+
+          {/* Runner Info */}
+          <Text style={styles.runnerInfo}>
+            {modelRunners.asr.name} → {modelRunners.llm.name}
+          </Text>
+
           <Text style={styles.statusText}>{statusMessage}</Text>
 
-          {/* ── Result Area ── */}
           {isComplete && renderResult()}
 
-          {/* ── Record / Stop Button ── */}
           {!isComplete && (
             <View style={styles.buttonArea}>
               {isRecording ? (
@@ -437,22 +563,24 @@ export default function RecordScreen({
                   )}
                 </View>
               ) : (
-                <TouchableOpacity
-                  style={styles.recordBtn}
-                  onPress={onRecordPress}
-                  activeOpacity={0.8}
-                >
-                  <View style={styles.recordBtnInner} />
-                </TouchableOpacity>
+                <View style={styles.idleArea}>
+                  <TouchableOpacity
+                    style={styles.recordBtn}
+                    onPress={onRecordPress}
+                    activeOpacity={0.8}
+                  >
+                    <View style={styles.recordBtnInner} />
+                  </TouchableOpacity>
+                </View>
               )}
             </View>
           )}
 
-          {/* ── Log Viewer ── */}
+          {/* Log Viewer */}
           <View style={styles.logContainer}>
             <TouchableOpacity
               style={styles.logToggle}
-              onPress={() => setShowLogs((v) => !v)}
+              onPress={handleToggleLogs}
             >
               <Text style={styles.logToggleText}>
                 {showLogs ? '▼' : '▶'} Logs ({logs.length})
@@ -463,25 +591,22 @@ export default function RecordScreen({
             </TouchableOpacity>
 
             {showLogs && (
-              <View style={styles.logListWrapper}>
+              <ScrollView style={styles.logList}>
                 {logs.length === 0 ? (
-                  <Text style={styles.logEmpty}>
-                    Waiting for activity...
-                  </Text>
+                  <Text style={styles.logEmpty}>Waiting for activity...</Text>
                 ) : (
-                  <FlatList
-                    ref={logListRef}
-                    data={logs}
-                    keyExtractor={(item) => String(item.id)}
-                    renderItem={renderLogItem}
-                    style={styles.logList}
-                    contentContainerStyle={styles.logListContent}
-                    showsVerticalScrollIndicator={false}
-                    initialNumToRender={20}
-                    maxToRenderPerBatch={30}
-                  />
+                  logs.map((log) => (
+                    <View key={log.id} style={styles.logLine}>
+                      <Text style={[styles.logTime, { color: COLORS.textDim }]}>
+                        {log.timestamp}
+                      </Text>
+                      <Text style={[styles.logMsg, { color: LOG_COLORS[log.level] }]}>
+                        {log.message}
+                      </Text>
+                    </View>
+                  ))
                 )}
-              </View>
+              </ScrollView>
             )}
           </View>
         </View>
@@ -490,15 +615,12 @@ export default function RecordScreen({
   );
 }
 
-// ── Styles ─────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: COLORS.bg,
   },
 
-  // ── Download Mode ────────────────────────────────────────
   downloadContainer: {
     flex: 1,
     backgroundColor: '#000',
@@ -576,35 +698,93 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
 
-  // ── Main Mode ────────────────────────────────────────────
   mainContainer: {
     flex: 1,
-    paddingHorizontal: 20,
-    paddingTop: 8,
+    paddingHorizontal: 16,
+    paddingTop: 4,
   },
-  topBar: {
+
+  // Model Bar
+  modelBar: {
+    flexDirection: 'row',
+    justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 4,
+    gap: 8,
   },
+  modelPicker: {
+    backgroundColor: COLORS.surface,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  modelPickerLabel: {
+    color: COLORS.textDim,
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  modelPickerValue: {
+    color: COLORS.blue,
+    fontSize: 10,
+    fontFamily: 'monospace',
+  },
+  modelArrow: {
+    color: COLORS.textDim,
+    fontSize: 12,
+  },
+  pickerDropdown: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 4,
+    overflow: 'hidden',
+  },
+  pickerItem: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  pickerItemActive: {
+    backgroundColor: COLORS.card,
+  },
+  pickerItemText: {
+    color: COLORS.text,
+    fontSize: 12,
+  },
+
   runnerInfo: {
     color: COLORS.textDim,
-    fontSize: 11,
+    fontSize: 9,
     fontFamily: 'monospace',
+    textAlign: 'center',
+    marginBottom: 2,
   },
   statusText: {
     color: COLORS.textDim,
     fontSize: 13,
     textAlign: 'center',
-    marginBottom: 16,
+    marginBottom: 8,
     minHeight: 20,
   },
 
-  // ── Button Area ──────────────────────────────────────────
   buttonArea: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
   },
+
+  idleArea: {
+    alignItems: 'center',
+    gap: 16,
+  },
+
   recordBtn: {
     width: 80,
     height: 80,
@@ -646,7 +826,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFF',
   },
 
-  // ── Processing ───────────────────────────────────────────
   processingArea: {
     alignItems: 'center',
   },
@@ -662,7 +841,6 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
 
-  // ── Error ────────────────────────────────────────────────
   errorArea: {
     alignItems: 'center',
     paddingHorizontal: 20,
@@ -691,23 +869,108 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 
-  // ── Result ───────────────────────────────────────────────
+  // Result
   resultContainer: {
     flex: 1,
-    marginBottom: 8,
+    marginBottom: 4,
   },
   resultContent: {
     paddingBottom: 20,
+    paddingTop: 4,
   },
   resultTitle: {
     color: COLORS.text,
-    fontSize: 17,
+    fontSize: 20,
     fontWeight: '700',
-    lineHeight: 24,
-    marginBottom: 16,
+    marginBottom: 8,
+  },
+  speakerBox: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  speakerText: {
+    color: COLORS.textDim,
+    fontSize: 13,
+    marginBottom: 2,
+  },
+  metaText: {
+    color: COLORS.textDim,
+    fontSize: 12,
+    fontStyle: 'italic',
+    marginBottom: 8,
+  },
+  contactBox: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: COLORS.amber,
+  },
+  contactTitle: {
+    color: COLORS.amber,
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  contactItem: {
+    color: COLORS.text,
+    fontSize: 13,
+  },
+  meetingDetailsBox: {
+    marginBottom: 8,
+    gap: 2,
+  },
+  detailText: {
+    color: COLORS.textDim,
+    fontSize: 11,
+  },
+  summaryBox: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: COLORS.blue,
+  },
+  summaryTitle: {
+    color: COLORS.blue,
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  summaryText: {
+    color: COLORS.text,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  ttsBtn: {
+    backgroundColor: COLORS.surface,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: COLORS.blue,
+    alignSelf: 'flex-start',
+    marginBottom: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  ttsBtnActive: {
+    borderColor: COLORS.accent,
+    backgroundColor: COLORS.accentDim,
+  },
+  ttsBtnText: {
+    color: COLORS.text,
+    fontSize: 13,
+    fontWeight: '600',
   },
   section: {
-    marginBottom: 14,
+    marginBottom: 12,
   },
   sectionTitle: {
     color: COLORS.textDim,
@@ -724,19 +987,25 @@ const styles = StyleSheet.create({
     paddingLeft: 4,
     marginBottom: 2,
   },
+  transcriptToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   transcriptText: {
     color: COLORS.textDim,
     fontSize: 12,
     lineHeight: 18,
     fontFamily: 'monospace',
+    marginTop: 4,
   },
   timingRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginTop: 16,
-    paddingTop: 12,
+    marginTop: 12,
+    paddingTop: 8,
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
+    marginBottom: 8,
   },
   timingText: {
     color: COLORS.textDim,
@@ -748,7 +1017,6 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderRadius: 28,
     alignItems: 'center',
-    marginTop: 20,
   },
   resetBtnText: {
     color: '#FFF',
@@ -756,10 +1024,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
 
-  // ── Log Viewer ───────────────────────────────────────────
+  // Logs
   logContainer: {
-    maxHeight: 200,
-    marginBottom: 8,
+    maxHeight: 140,
+    marginBottom: 4,
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
   },
@@ -767,7 +1035,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 6,
+    paddingVertical: 4,
     paddingHorizontal: 4,
   },
   logToggleText: {
@@ -783,14 +1051,8 @@ const styles = StyleSheet.create({
     color: COLORS.gray,
     fontSize: 10,
   },
-  logListWrapper: {
-    flex: 1,
-  },
   logList: {
     flex: 1,
-  },
-  logListContent: {
-    paddingBottom: 4,
   },
   logLine: {
     flexDirection: 'row',
@@ -812,6 +1074,6 @@ const styles = StyleSheet.create({
     color: COLORS.textDim,
     fontSize: 11,
     textAlign: 'center',
-    paddingVertical: 12,
+    paddingVertical: 8,
   },
 });

@@ -1,93 +1,66 @@
-/* ============================================================
- * Prompt Templates — Hinglish Summarization Prompts
- *
- * These prompts are designed for MiniCPM5-1B-Hindi-Instruct
- * (or any Hindi-instruct-tuned model) to produce clean,
- * structured summaries of Hinglish meeting transcripts.
- *
- * EXTRACTS:
- *   - Summary, Key Points, Decisions, Action Items
- *   - Phone Numbers, Email IDs, Important Dates
- *   - Empty arrays if nothing found
- *
- * OUTPUT: Strict JSON only (parsed by app)
- * RUNNER: llama.rn v0.12.4 (llama.cpp bindings)
- * MODEL: MiniCPM5-1B-Hindi-Instruct-Q3_K_M (534 MB)
- * ============================================================ */
-
-/**
- * System prompt: sets the assistant persona and output format.
- * Written in Hinglish for optimal Hindi-instruct model performance.
- * Now extracts phone numbers, emails, and dates too.
- */
-export const SUMMARIZATION_SYSTEM_PROMPT = `Tum ek smart meeting assistant ho. Tumhara kaam hai diye gaye meeting transcript ko summarize karna aur usmein se important details nikaalni.
+export const SUMMARIZATION_SYSTEM_PROMPT = `You are a smart meeting assistant. Your job is to summarize the given meeting transcript and extract important details.
 
 Rules:
-1. Sirf transcript mein jo kaha gaya hai wohi lo — kuch mat jodo
-2. Key decisions, action items, aur important points nikaalo
-3. Phone numbers, email IDs, aur important dates bhi nikaalo agar hain toh
-4. Output sirf JSON format mein do — koi extra text nahi, no markdown, no code blocks
-5. Points short aur clear rakhdo (1 line each)
-6. Agar koi section empty hai (jaise phones/emails nahi mile), toh empty array rakhdo — "kuch nahi" mat likho
-7. Language: transcript ki language mein raho (Hinglish / Hindi / English)
+1. Only use what is said in the transcript — do not add anything
+2. Title: 4-8 words describing the meeting topic
+3. Identify speakers if detectable
+4. Extract key decisions, action items, and important points
+5. Extract phone numbers, email IDs, and important dates if present
+6. Output ONLY JSON format — no extra text
+7. Keep points short and clear (1 line each)
+8. If any section is empty, use empty array
+9. Language: Match the transcript language (Hindi, English, or Hinglish)
 
-Output format strictly (exact field names, no extra wrapping):
+Output format (exact field names):
 {
-  "summary": "2-3 line overall summary in meeting ki language",
-  "keyPoints": ["point 1", "point 2", ...],
-  "decisions": ["decision 1", ...],
-  "actionItems": ["kisne kya karna hai — Person: task", ...],
-  "phoneNumbers": ["phone number 1", ...],
-  "emails": ["email 1", ...],
-  "importantDates": ["date or deadline 1", ...]
-}
+  "title": "4-8 word meeting topic",
+  "summary": "2-3 line overall summary",
+  "keyPoints": ["point 1", "point 2"],
+  "decisions": ["decision 1"],
+  "actionItems": ["Person: task"],
+  "openQuestions": ["question 1"],
+  "speaker1": "main speaker description",
+  "speaker2": "second speaker description",
+  "interactionType": "meeting/call/interview/etc",
+  "tone": "formal/casual/urgent/etc",
+  "contactInfo": ["phone or email found"],
+  "phoneNumbers": ["phone number"],
+  "emails": ["email"],
+  "importantDates": ["date or deadline"],
+  "meetingDetails": {
+    "dates_or_times": [],
+    "locations": [],
+    "platforms": []
+  }
+}`;
 
-Agar kuch nahi mila kisi section mein (e.g. koi phone numbers nahi, koi emails nahi), toh [] (empty array) rakhdo.
-Agar transcript bahut short hai ya kuch clear nahi, toh sirf summary aur keyPoints mein daaldo, baaki empty arrays.
-`;
-
-/**
- * Fallback prompt for shorter / simpler summaries.
- * Used when the model is running on very constrained memory (< 2GB).
- */
-export const SUMMARIZATION_SYSTEM_PROMPT_SHORT = `Tum ek meeting assistant ho. Transcript ka summary batao aur phones, emails, dates nikaalo.
-
-Output sirf JSON:
+export const SUMMARIZATION_SYSTEM_PROMPT_SHORT = `You are a meeting assistant. Summarize the transcript.
+Output ONLY JSON:
 {
+  "title": "meeting topic",
   "summary": "1-2 line summary",
   "keyPoints": ["point 1", "point 2"],
+  "decisions": [],
+  "actionItems": [],
+  "openQuestions": [],
+  "speaker1": "",
+  "speaker2": "",
+  "contactInfo": [],
   "phoneNumbers": [],
   "emails": [],
   "importantDates": []
 }`;
 
-/**
- * Format the user message with the transcript.
- *
- * @param transcript - Raw Hinglish transcript text from whisper
- * @returns Formatted user message for the LLM
- */
 export function formatTranscriptMessage(transcript: string): string {
   const cleaned = transcript.trim();
 
   if (!cleaned || cleaned.length < 10) {
-    return `[Very short audio] Yeh transcript hai:
-"""
-${cleaned}
-"""
-Agar kuch nahi likha hai toh bas summary mein "No speech detected" batao aur baaki empty arrays rakhdo.`;
+    return `[Very short audio] Transcript:\n"""\n${cleaned}\n"""\nIf nothing spoken, return summary "No speech detected" and empty arrays.`;
   }
 
-  return `Yeh raha meeting transcript:
-"""
-${cleaned}
-"""
-Upar diye gaye JSON format mein summary do. Phones, emails, dates nikaalna mat bhoolna.`;
+  return `Meeting transcript:\n"""\n${cleaned}\n"""\nProvide summary in the JSON format above. Extract title, speakers, decisions, action items, open questions, contact info, and meeting details.`;
 }
 
-/**
- * Get the appropriate system prompt based on available context size.
- */
 export function getSystemPrompt(contextSize: number): string {
   if (contextSize >= 2048) {
     return SUMMARIZATION_SYSTEM_PROMPT;

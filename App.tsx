@@ -1,31 +1,11 @@
-/* ============================================================
- * Voice Agent V1 — Entry Point
- *
- * Wires useVoicePipeline hook to RecordScreen UI.
- *
- * APP ARCHITECTURE:
- *
- *   App.tsx ← stateless connector
- *     └─ useVoicePipeline ← state machine + business logic
- *     │    ├─ lib/recorder.ts        (WavRecorder module)
- *     │    ├─ lib/transcribe.ts      (whisper.rn v0.6.0)
- *     │    ├─ lib/summarize.ts       (llama.rn v0.12.4)
- *     │    └─ lib/model-manager.ts   (download/verify)
- *     └─ RecordScreen ← full UI with logs, video, progress
- *
- * MODEL RUNNERS:
- *   ASR: whisper.rn v0.6.0 — ggml-small-q5_1.bin (181 MB)
- *   LLM: llama.rn  v0.12.4 — MiniCPM5-1B-Hindi-Instruct-Q3_K_M (534 MB)
- *
- * BUILD:
- *   npx eas build --platform android --profile preview
- * ============================================================ */
-
 import React, { useEffect, useCallback } from 'react';
 import { StatusBar } from 'expo-status-bar';
+import * as SplashScreen from 'expo-splash-screen';
 
 import RecordScreen from './src/screens/RecordScreen';
 import { useVoicePipeline } from './src/hooks/useVoicePipeline';
+
+SplashScreen.preventAutoHideAsync();
 
 export default function App() {
   const {
@@ -37,7 +17,13 @@ export default function App() {
     statusMessage,
     logs,
     modelRunners,
+    selectedAsrModel,
+    selectedLlmModel,
+    asrModelChoices,
+    llmModelChoices,
     initializeModels,
+    setAsrModel,
+    setLlmModel,
     beginRecording,
     finishRecording,
     reset,
@@ -45,14 +31,13 @@ export default function App() {
     clearLogs,
   } = useVoicePipeline();
 
-  // ── Initialize models on mount ─────────────────────────────
   useEffect(() => {
+    SplashScreen.hideAsync();
     initializeModels().catch((err: any) =>
       console.error('Model init failed:', err),
     );
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ── Handlers ───────────────────────────────────────────────
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedAsrModel, selectedLlmModel]);
 
   const handleRecordPress = useCallback(() => {
     beginRecording().catch(console.error);
@@ -66,7 +51,14 @@ export default function App() {
     initializeModels().catch(console.error);
   }, [initializeModels]);
 
-  // ── Render ─────────────────────────────────────────────────
+  const handleSetAsrModel = useCallback((model: typeof selectedAsrModel) => {
+    setAsrModel(model);
+  }, [setAsrModel]);
+
+  const handleSetLlmModel = useCallback((model: typeof selectedLlmModel) => {
+    setLlmModel(model);
+  }, [setLlmModel]);
+
   return (
     <>
       <StatusBar style="light" />
@@ -79,12 +71,18 @@ export default function App() {
         statusMessage={statusMessage}
         logs={logs}
         modelRunners={modelRunners}
+        selectedAsrModel={selectedAsrModel}
+        selectedLlmModel={selectedLlmModel}
+        asrModelChoices={asrModelChoices}
+        llmModelChoices={llmModelChoices}
         onRecordPress={handleRecordPress}
         onStopPress={handleStopPress}
         onReset={reset}
         onClearError={clearError}
         onRetryDownload={handleRetryDownload}
         onClearLogs={clearLogs}
+        onSetAsrModel={handleSetAsrModel}
+        onSetLlmModel={handleSetLlmModel}
       />
     </>
   );

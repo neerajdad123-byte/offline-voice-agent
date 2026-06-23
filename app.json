@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Voice Agent V1",
+    "name": "Voice Agent V2",
     "slug": "voice-agent-v1",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -9,7 +9,8 @@
       "package": "com.voiceagent.v1",
       "permissions": [
         "RECORD_AUDIO",
-        "INTERNET"
+        "INTERNET",
+        "VIBRATE"
       ]
     },
     "plugins": [
@@ -31,7 +32,7 @@
       [
         "llama.rn",
         {
-          "enableOpenCLAndHexagon": false
+          "enableOpenCLAndHexagon": true
         }
       ]
     ],
